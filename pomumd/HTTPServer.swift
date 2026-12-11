@@ -408,17 +408,9 @@ class HTTPServer: ObservableObject {
 
         struct LLMSettingsResponse: Codable {
           let defaultModel: String
-          let defaultTemperature: Float
-          let defaultMaxTokens: Int
-          let defaultTopP: Float
         }
 
-        let settings = LLMSettingsResponse(
-          defaultModel: self.settingsManager.defaultLLMModel,
-          defaultTemperature: self.settingsManager.defaultLLMTemperature,
-          defaultMaxTokens: self.settingsManager.defaultLLMMaxTokens,
-          defaultTopP: self.settingsManager.defaultLLMTopP
-        )
+        let settings = LLMSettingsResponse(defaultModel: self.settingsManager.defaultLLMModel)
 
         return self.jsonResponse(settings)
       }
@@ -447,18 +439,6 @@ class HTTPServer: ObservableObject {
                 status: .badRequest)
             }
             self.settingsManager.defaultLLMModel = model
-          }
-
-          if let temp = settings["defaultTemperature"]?.value as? Double {
-            self.settingsManager.defaultLLMTemperature = Float(temp)
-          }
-
-          if let maxTokens = settings["defaultMaxTokens"]?.value as? Int {
-            self.settingsManager.defaultLLMMaxTokens = maxTokens
-          }
-
-          if let topP = settings["defaultTopP"]?.value as? Double {
-            self.settingsManager.defaultLLMTopP = Float(topP)
           }
 
           return self.jsonResponse(["status": "ok"])
@@ -554,9 +534,9 @@ class HTTPServer: ObservableObject {
               let startTime = Date()
               let (text, toolCalls) = try await self.llmService.generateSync(
                 messages: request.messages,
-                temperature: request.temperature ?? self.settingsManager.defaultLLMTemperature,
-                maxTokens: request.maxTokens ?? self.settingsManager.defaultLLMMaxTokens,
-                topP: request.topP ?? self.settingsManager.defaultLLMTopP,
+                temperature: request.temperature,
+                maxTokens: request.maxTokens,
+                topP: request.topP,
                 topK: request.topK,
                 additionalContext: additionalContext.isEmpty ? nil : additionalContext,
                 tools: toolSpecs

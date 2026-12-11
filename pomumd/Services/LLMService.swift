@@ -345,7 +345,8 @@ class LLMService: ObservableObject {
     let toolSpecs: [ToolSpec]? = tools
     let userInput = UserInput(chat: chat, tools: toolSpecs, additionalContext: additionalContext)
     let parameters = GenerateParameters(
-      maxTokens: maxTokens,
+      // fallbacks for requests that do not set them; sampling is only configured per request
+      maxTokens: maxTokens ?? 512,
       temperature: temperature ?? 0.7,
       topP: topP ?? 1.0,
       topK: topK ?? 0,  // 0 disables top-k sampling
