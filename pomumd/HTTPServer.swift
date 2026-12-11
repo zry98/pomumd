@@ -85,6 +85,10 @@ class HTTPServer: ObservableObject {
   private let settingsManager: SettingsManager
   #if !LITE
     private let llmService: LLMService
+    /// Chat completion generations in progress, keyed by request body. A client that times out
+    /// and retries sends an identical body, which then waits for the generation already running
+    /// instead of starting another one on the same model.
+    private var chatCompletionsInProgress: [Data: Task<(String, [ToolCallInfo]), Error>] = [:]
   #endif
 
   private let jsonEncoder = JSONEncoder()
@@ -312,9 +316,73 @@ class HTTPServer: ObservableObject {
           return resp
         }
 
-        let modelNames = self.llmService.getAvailableModelNames()
+        let modelNames = self.llmService.getAvailableModelNames().filter { self.llmService.isModelDownloaded($0) }
         let response = ["data": modelNames.map { ["id": $0] }]
         return self.jsonResponse(response)
+      }
+
+      // GET /api/llm/models: Return supported models and their download status.
+      server?.route(.GET, "/api/llm/models") { [weak self] req in
+        guard let self = self else {
+          let resp = HTTPResponse()
+          resp.status = .internalServerError
+          return resp
+        }
+
+        struct LLMModelStatus: Codable {
+          let id: String
+          let downloaded: Bool
+          let downloading: Bool  // also true while a downloaded model is being loaded
+        }
+
+        let models = self.llmService.getAvailableModelNames().map {
+          LLMModelStatus(
+            id: $0,
+            downloaded: self.llmService.isModelDownloaded($0),
+            downloading: self.llmService.isModelDownloading($0)
+          )
+        }
+        return self.jsonResponse(models)
+      }
+
+      // POST /api/llm/models/download: Start downloading a supported model.
+      server?.route(.POST, "/api/llm/models/download") { [weak self] req in
+        guard let self = self else {
+          let resp = HTTPResponse()
+          resp.status = .internalServerError
+          return resp
+        }
+
+        guard !req.body.isEmpty else {
+          return self.jsonResponse(error: "Missing request body", status: .badRequest)
+        }
+
+        struct DownloadRequest: Codable {
+          let model: String
+        }
+
+        let model: String
+        do {
+          model = try self.jsonDecoder.decode(DownloadRequest.self, from: req.body).model
+        } catch {
+          return self.jsonResponse(error: "Invalid request: \(error.localizedDescription)", status: .badRequest)
+        }
+
+        guard self.llmService.getAvailableModelNames().contains(model) else {
+          return self.jsonResponse(error: "Model '\(model)' is not supported", status: .notFound)
+        }
+
+        // also loads the model into memory once downloaded, like the Download button in the app
+        Task { @MainActor in
+          do {
+            _ = try await self.llmService.loadModel(model, allowDownload: true)
+          } catch {
+            httpServerLogger.error("Failed to download model '\(model)': \(error.localizedDescription)")
+          }
+        }
+
+        return self.jsonResponse(
+          ["status": "accepted", "message": "Downloading model '\(model)'"], status: .accepted)
       }
 
       // GET /api/llm/settings: Return LLM settings.
@@ -360,6 +428,11 @@ class HTTPServer: ObservableObject {
           if let model = settings["defaultModel"]?.value as? String {
             let availableModels = self.llmService.getAvailableModelNames()
             try self.settingsManager.validateLLMModel(model, availableModels: availableModels)
+            guard self.llmService.isModelDownloaded(model) else {
+              return self.jsonResponse(
+                error: "Model '\(model)' is not downloaded, download it with POST /api/llm/models/download first",
+                status: .badRequest)
+            }
             self.settingsManager.defaultLLMModel = model
           }
 
@@ -402,7 +475,7 @@ class HTTPServer: ObservableObject {
           httpServerLogger.info(
             "POST /v1/chat/completions: model=\(request.model ?? "default"), messages=\(request.messages.count), stream=\(request.stream ?? false)"
           )
-          return self.handleChatCompletion(request: request)
+          return self.handleChatCompletion(request: request, body: req.body)
         } catch {
           httpServerLogger.error("Failed to parse chat completion request: \(error.localizedDescription)")
           if let decodingError = error as? DecodingError {
@@ -415,56 +488,76 @@ class HTTPServer: ObservableObject {
 
     // MARK: - Chat Completion Handlers
 
-    private func handleChatCompletion(request: ChatCompletionRequest) -> HTTPResponse {
+    private func handleChatCompletion(request: ChatCompletionRequest, body: Data) -> HTTPResponse {
       let semaphore = DispatchSemaphore(value: 0)
       var result: HTTPResponse?
 
       Task { @MainActor in
         do {
           let modelName = request.model ?? self.settingsManager.defaultLLMModel
-          let startLoad = Date()
-          _ = try await self.llmService.loadModel(modelName)
-          let loadDuration = Date().timeIntervalSince(startLoad)
-          if loadDuration > 0.1 {
-            self.metricsCollector.recordLLMModelLoad(duration: loadDuration)
-          }
 
-          self.metricsCollector.recordLLMRequest()
+          let generation: Task<(String, [ToolCallInfo]), Error>
+          if let inProgress = self.chatCompletionsInProgress[body] {
+            httpServerLogger.notice("Identical chat completion request already in progress, waiting for its result")
+            generation = inProgress
+          } else {
+            generation = Task { @MainActor in
+              defer { self.chatCompletionsInProgress[body] = nil }
+              // keeps macOS from throttling the app (App Nap) while generating, as it does when the
+              // app window is not in front
+              let activity = ProcessInfo.processInfo.beginActivity(
+                options: .userInitiated, reason: "Generating a chat completion")
+              defer { ProcessInfo.processInfo.endActivity(activity) }
 
-          // Record prompt tokens (approximate word count from all messages)
-          let promptTokens = request.messages.reduce(0) { count, message in
-            count + (message.content?.split(separator: " ").count ?? 0)
-          }
-          self.metricsCollector.recordLLMPromptTokens(promptTokens)
+              let startLoad = Date()
+              _ = try await self.llmService.loadModel(modelName)
+              let loadDuration = Date().timeIntervalSince(startLoad)
+              if loadDuration > 0.1 {
+                self.metricsCollector.recordLLMModelLoad(duration: loadDuration)
+              }
 
-          var additionalContext: [String: any Sendable] = [:]
-          for item in self.settingsManager.defaultLLMAdditionalContext {
-            if let value = item.toSendableValue() {
-              additionalContext[item.key] = value
+              self.metricsCollector.recordLLMRequest()
+
+              // Record prompt tokens (approximate word count from all messages)
+              let promptTokens = request.messages.reduce(0) { count, message in
+                count + (message.content?.split(separator: " ").count ?? 0)
+              }
+              self.metricsCollector.recordLLMPromptTokens(promptTokens)
+
+              var additionalContext: [String: any Sendable] = [:]
+              for item in self.settingsManager.defaultLLMAdditionalContext {
+                if let value = item.toSendableValue() {
+                  additionalContext[item.key] = value
+                }
+              }
+              if let requestContext = request.additionalContext {
+                for (key, value) in requestContext {
+                  additionalContext[key] = value.value
+                }
+              }
+
+              let toolSpecs = self.convertToToolSpecs(request.tools)
+
+              let startTime = Date()
+              let (text, toolCalls) = try await self.llmService.generateSync(
+                messages: request.messages,
+                temperature: request.temperature ?? self.settingsManager.defaultLLMTemperature,
+                maxTokens: request.maxTokens ?? self.settingsManager.defaultLLMMaxTokens,
+                topP: request.topP ?? self.settingsManager.defaultLLMTopP,
+                additionalContext: additionalContext.isEmpty ? nil : additionalContext,
+                tools: toolSpecs
+              )
+              let duration = Date().timeIntervalSince(startTime)
+
+              self.metricsCollector.recordLLMGeneration(duration: duration)
+              self.metricsCollector.recordLLMTokensGenerated(text.split(separator: " ").count)
+              self.metricsCollector.recordLLMRequestComplete()
+
+              return (text, toolCalls)
             }
+            self.chatCompletionsInProgress[body] = generation
           }
-          if let requestContext = request.additionalContext {
-            for (key, value) in requestContext {
-              additionalContext[key] = value.value
-            }
-          }
-
-          let toolSpecs = self.convertToToolSpecs(request.tools)
-
-          let startTime = Date()
-          let (text, toolCalls) = try await self.llmService.generateSync(
-            messages: request.messages,
-            temperature: request.temperature ?? self.settingsManager.defaultLLMTemperature,
-            maxTokens: request.maxTokens ?? self.settingsManager.defaultLLMMaxTokens,
-            topP: request.topP ?? self.settingsManager.defaultLLMTopP,
-            additionalContext: additionalContext.isEmpty ? nil : additionalContext,
-            tools: toolSpecs
-          )
-          let duration = Date().timeIntervalSince(startTime)
-
-          self.metricsCollector.recordLLMGeneration(duration: duration)
-          self.metricsCollector.recordLLMTokensGenerated(text.split(separator: " ").count)
-          self.metricsCollector.recordLLMRequestComplete()
+          let (text, toolCalls) = try await generation.value
 
           let hasToolCalls = !toolCalls.isEmpty
           let useStreaming = request.stream == true
@@ -500,6 +593,8 @@ class HTTPServer: ObservableObject {
 
             result = self.jsonResponse(response)
           }
+        } catch LLMError.modelNotDownloaded(let name) {
+          result = self.jsonResponse(error: "Model '\(name)' is not downloaded", status: .notFound)
         } catch {
           self.metricsCollector.recordLLMError()
           result = self.jsonResponse(error: error.localizedDescription, status: .internalServerError)

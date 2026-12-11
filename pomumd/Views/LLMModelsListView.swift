@@ -160,7 +160,7 @@ struct LLMModelsListView: View {
     downloadingModel = modelName
     downloadTask = Task {
       do {
-        _ = try await llmService.loadModel(modelName)
+        _ = try await llmService.loadModel(modelName, allowDownload: true)
         await MainActor.run {
           downloadingModel = nil
           downloadTask = nil

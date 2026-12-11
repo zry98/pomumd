@@ -44,7 +44,7 @@ Apple's server-based recognition needs an Internet connection, and [Apple may li
 > Not available in the lite version targeting iOS 16.0+ and macOS 13.0+ due to the mlx-swift-lm package [requirements](https://github.com/ml-explore/mlx-swift-lm/blob/57f2fe7720730236e7a3ba5acd820aa53bae6d18/Package.swift#L8-L13).
 
 - Support OpenAI Conversation API for using with [Home LLM](https://github.com/acon96/home-llm) integration.
-- For a list of supported models, see [LLMRegistry](https://swiftpackageindex.com/ml-explore/mlx-swift-examples/2.29.1/documentation/mlxllm/llmregistry).
+- For a list of supported models, see [LLMRegistry](https://github.com/ml-explore/mlx-swift-lm/blob/3.33.0/Libraries/MLXLLM/LLMModelFactory.swift).
 
 ## Other Features
 

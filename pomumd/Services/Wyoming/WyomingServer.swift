@@ -282,6 +282,9 @@ class ConnectionHandler {
   private var nonStreamingTTSStartTime: Date?
   private var sttStartTime: Date?
   private var isClosed = false
+  /// Keeps macOS from throttling the app (App Nap) while this connection is served, as it does
+  /// when the app window is not in front. Home Assistant opens one connection per request.
+  private let activity: NSObjectProtocol
 
   var onClose: (() -> Void)?
 
@@ -344,6 +347,8 @@ class ConnectionHandler {
     self.connection = connection
     self.metricsCollector = metricsCollector
     self.settingsManager = settingsManager
+    self.activity = ProcessInfo.processInfo.beginActivity(
+      options: .userInitiated, reason: "Serving a Wyoming request")
 
     metricsCollector.recordConnection()
     metricsCollector.incrementActiveConnections()
@@ -377,6 +382,7 @@ class ConnectionHandler {
 
     metricsCollector.decrementActiveConnections()
     connection.cancel()
+    ProcessInfo.processInfo.endActivity(activity)
   }
 
   private func sendInfo() async {
