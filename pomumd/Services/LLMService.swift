@@ -266,6 +266,7 @@ class LLMService: ObservableObject {
     temperature: Float? = nil,
     maxTokens: Int? = nil,
     topP: Float? = nil,
+    topK: Int? = nil,
     repetitionPenalty: Float? = nil,
     additionalContext: [String: any Sendable]? = nil,
     tools: [[String: any Sendable]]? = nil
@@ -309,11 +310,12 @@ class LLMService: ObservableObject {
       maxTokens: maxTokens,
       temperature: temperature ?? 0.7,
       topP: topP ?? 1.0,
+      topK: topK ?? 0,  // 0 disables top-k sampling
       repetitionPenalty: repetitionPenalty
     )
 
     llmLogger.debug(
-      "Generation parameters - temp: \(parameters.temperature), maxTokens: \(parameters.maxTokens ?? -1), topP: \(parameters.topP)"
+      "Generation parameters - temp: \(parameters.temperature), maxTokens: \(parameters.maxTokens ?? -1), topP: \(parameters.topP), topK: \(parameters.topK)"
     )
     if let context = additionalContext, !context.isEmpty {
       llmLogger.debug("Additional context: \(context)")

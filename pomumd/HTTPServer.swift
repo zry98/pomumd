@@ -544,6 +544,7 @@ class HTTPServer: ObservableObject {
                 temperature: request.temperature ?? self.settingsManager.defaultLLMTemperature,
                 maxTokens: request.maxTokens ?? self.settingsManager.defaultLLMMaxTokens,
                 topP: request.topP ?? self.settingsManager.defaultLLMTopP,
+                topK: request.topK,
                 additionalContext: additionalContext.isEmpty ? nil : additionalContext,
                 tools: toolSpecs
               )

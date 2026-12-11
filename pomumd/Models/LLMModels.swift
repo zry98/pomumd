@@ -136,6 +136,7 @@ struct ChatCompletionRequest: Codable {
   let temperature: Float?
   let maxTokens: Int?
   let topP: Float?
+  let topK: Int?  // not part of the OpenAI API, sent at the top level like other OpenAI-compatible servers
   let additionalContext: [String: AnyCodable]?
   let tools: [[String: AnyCodable]]?
 
@@ -146,6 +147,7 @@ struct ChatCompletionRequest: Codable {
     case temperature
     case maxTokens = "max_tokens"
     case topP = "top_p"
+    case topK = "top_k"
     case additionalContext = "additional_context"
     case tools
   }
