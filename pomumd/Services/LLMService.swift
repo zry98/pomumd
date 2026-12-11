@@ -44,8 +44,46 @@ class LLMService: ObservableObject {
 
   // MARK: - Public Methods
 
+  /// Registry presets, followed by every other model in the download folder.
   func getAvailableModelNames() -> [String] {
-    return Array(LLMRegistry.shared.models.map { $0.name })
+    let presets = LLMRegistry.shared.models.map { $0.name }
+    // the cache names model folders "models--<org>--<repo>"; Hugging Face repo IDs cannot contain
+    // "--", so each folder name maps back to exactly one ID
+    let folders =
+      HubClient.appDefault.cache.flatMap {
+        try? FileManager.default.contentsOfDirectory(atPath: $0.cacheDirectory.path)
+      } ?? []
+    let downloaded = folders
+      .filter { $0.hasPrefix("models--") }
+      .map { $0.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/") }
+      .filter { !presets.contains($0) }
+      .sorted()
+    return presets + downloaded
+  }
+
+  /// Checks that a model can be run before downloading it, from its `config.json` alone.
+  ///
+  /// Registry presets are known to work. For any other model, `config.json` is fetched without the
+  /// cache, so the check does not leave a model folder behind that would count as a download.
+  func checkModelSupported(_ modelName: String) async throws {
+    guard !LLMRegistry.shared.models.contains(where: { $0.name == modelName }) else { return }
+    guard let repo = Repo.ID(rawValue: modelName) else {
+      throw LLMError.invalidInput("'\(modelName)' is not a valid Hugging Face model ID")
+    }
+
+    let configURL = try await HubClient(cache: nil).downloadContentsOfFile(
+      at: "config.json",
+      from: repo,
+      to: FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    )
+    defer { try? FileManager.default.removeItem(at: configURL) }
+    let configuration = try Data(contentsOf: configURL)
+
+    let json = (try? JSONSerialization.jsonObject(with: configuration)) as? [String: Any]
+    let modelType = json?["model_type"] as? String ?? ""
+    guard await LLMModelFactory.shared.typeRegistry.contains(modelType, configuration: configuration) else {
+      throw LLMError.invalidInput("Model type '\(modelType)' of '\(modelName)' is not supported")
+    }
   }
 
   func isModelDownloaded(_ modelName: String) -> Bool {

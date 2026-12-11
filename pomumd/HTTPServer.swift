@@ -321,7 +321,7 @@ class HTTPServer: ObservableObject {
         return self.jsonResponse(response)
       }
 
-      // GET /api/llm/models: Return supported models and their download status.
+      // GET /api/llm/models: Return the registry presets and other downloaded models, with download status.
       server?.route(.GET, "/api/llm/models") { [weak self] req in
         guard let self = self else {
           let resp = HTTPResponse()
@@ -345,7 +345,7 @@ class HTTPServer: ObservableObject {
         return self.jsonResponse(models)
       }
 
-      // POST /api/llm/models/download: Start downloading a supported model.
+      // POST /api/llm/models/download: Start downloading a model by its Hugging Face ID.
       server?.route(.POST, "/api/llm/models/download") { [weak self] req in
         guard let self = self else {
           let resp = HTTPResponse()
@@ -368,8 +368,21 @@ class HTTPServer: ObservableObject {
           return self.jsonResponse(error: "Invalid request: \(error.localizedDescription)", status: .badRequest)
         }
 
-        guard self.llmService.getAvailableModelNames().contains(model) else {
-          return self.jsonResponse(error: "Model '\(model)' is not supported", status: .notFound)
+        // any Hugging Face model whose type mlx-swift-lm supports, checked before downloading its weights
+        let semaphore = DispatchSemaphore(value: 0)
+        var checkError: Error?
+        Task { @MainActor in
+          do {
+            try await self.llmService.checkModelSupported(model)
+          } catch {
+            checkError = error
+          }
+          semaphore.signal()
+        }
+        semaphore.wait()
+        if let checkError {
+          return self.jsonResponse(
+            error: "Cannot download '\(model)': \(checkError.localizedDescription)", status: .badRequest)
         }
 
         // also loads the model into memory once downloaded, like the Download button in the app

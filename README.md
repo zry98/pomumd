@@ -44,7 +44,7 @@ Apple's server-based recognition needs an Internet connection, and [Apple may li
 > Not available in the lite version targeting iOS 16.0+ and macOS 13.0+ due to the mlx-swift-lm package [requirements](https://github.com/ml-explore/mlx-swift-lm/blob/57f2fe7720730236e7a3ba5acd820aa53bae6d18/Package.swift#L8-L13).
 
 - Support OpenAI Conversation API for using with [Home LLM](https://github.com/acon96/home-llm) integration.
-- For a list of supported models, see [LLMRegistry](https://github.com/ml-explore/mlx-swift-lm/blob/3.33.0/Libraries/MLXLLM/LLMModelFactory.swift).
+- For a list of preset models, see [LLMRegistry](https://github.com/ml-explore/mlx-swift-lm/blob/3.33.0/Libraries/MLXLLM/LLMModelFactory.swift). Any other Hugging Face model of an architecture mlx-swift-lm supports can be downloaded by its ID, in the LLM Models view or with `POST /api/llm/models/download`; its `config.json` is checked before the weights are downloaded.
 
 ## Other Features
 
