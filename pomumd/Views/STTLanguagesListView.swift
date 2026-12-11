@@ -8,6 +8,14 @@ struct STTLanguagesListView: View {
 
   var body: some View {
     List {
+      Section {
+        Toggle("Allow Apple server fallback", isOn: $settingsManager.sttAllowAppleServerFallback)
+      } footer: {
+        Text(
+          "Also offer languages without an on-device model. Audio for those languages is sent to Apple's servers for recognition."
+        )
+      }
+
       Section("Tap a language to set it as default") {
         ForEach(sortedLanguages, id: \.self) { language in
           HStack {
@@ -39,8 +47,8 @@ struct STTLanguagesListView: View {
     }
     .navigationTitle("STT Languages")
     .inlineNavigationBarTitle()
-    .onAppear {
-      languages = STTService.getLanguages()
+    .task(id: settingsManager.sttAllowAppleServerFallback) {
+      languages = await STTService.getLanguages(allowAppleServerFallback: settingsManager.sttAllowAppleServerFallback)
       updateSortedLanguages()
     }
     .onChange(of: languages) { _ in

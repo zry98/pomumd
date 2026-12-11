@@ -207,19 +207,28 @@ class HTTPServer: ObservableObject {
         return self.jsonResponse(error: "Request body is required", status: .badRequest)
       }
 
-      do {
-        let settings = try self.jsonDecoder.decode(SettingsManager.Settings.self, from: req.body)
-        try self.settingsManager.updateFromSettings(settings)
+      let semaphore = DispatchSemaphore(value: 0)
+      var result: HTTPResponse?
 
-        return self.jsonResponse([
-          "status": "ok",
-          "message": "Wyoming settings updated",
-        ])
-      } catch let error as SettingsError {
-        return self.jsonResponse(error: error.localizedDescription, status: .badRequest)
-      } catch {
-        return self.jsonResponse(error: "Invalid request: \(error.localizedDescription)", status: .badRequest)
+      Task { @MainActor in
+        do {
+          let settings = try self.jsonDecoder.decode(SettingsManager.Settings.self, from: req.body)
+          try await self.settingsManager.updateFromSettings(settings)
+
+          result = self.jsonResponse([
+            "status": "ok",
+            "message": "Wyoming settings updated",
+          ])
+        } catch let error as SettingsError {
+          result = self.jsonResponse(error: error.localizedDescription, status: .badRequest)
+        } catch {
+          result = self.jsonResponse(error: "Invalid request: \(error.localizedDescription)", status: .badRequest)
+        }
+        semaphore.signal()
       }
+
+      semaphore.wait()
+      return result ?? self.jsonResponse(error: "Unknown error", status: .internalServerError)
     }
 
     // GET /api/wyoming/tts/voices: Return available TTS voices
@@ -238,7 +247,16 @@ class HTTPServer: ObservableObject {
         return self?.serverUnavailableResponse() ?? HTTPResponse()
       }
 
-      let languages = STTService.getLanguages()
+      let semaphore = DispatchSemaphore(value: 0)
+      var languages: [String] = []
+
+      Task { @MainActor in
+        languages = await STTService.getLanguages(
+          allowAppleServerFallback: self.settingsManager.sttAllowAppleServerFallback)
+        semaphore.signal()
+      }
+
+      semaphore.wait()
       return self.jsonResponse(languages)
     }
   }

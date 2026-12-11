@@ -19,6 +19,7 @@ class SettingsManager: ObservableObject {
   static let userDefaultsKeyDefaultTTSPrefersAssistiveTechnologySettings =
     "defaultTTSPrefersAssistiveTechnologySettings"
   static let userDefaultsKeyDefaultSTTLanguage = "defaultSTTLanguage"
+  static let userDefaultsKeySTTAllowAppleServerFallback = "sttAllowAppleServerFallback"
   #if !LITE
     static let userDefaultsKeyDefaultLLMModel = "defaultLLMModel"
     static let userDefaultsKeyDefaultLLMTemperature = "defaultLLMTemperature"
@@ -73,6 +74,13 @@ class SettingsManager: ObservableObject {
     }
   }
 
+  /// Allows recognizing languages without an on-device model on Apple's servers. Off by default.
+  @Published var sttAllowAppleServerFallback: Bool {
+    didSet {
+      UserDefaults.standard.set(sttAllowAppleServerFallback, forKey: Self.userDefaultsKeySTTAllowAppleServerFallback)
+    }
+  }
+
   #if !LITE
     @Published var defaultLLMModel: String {
       didSet {
@@ -122,6 +130,8 @@ class SettingsManager: ObservableObject {
       forKey: Self.userDefaultsKeyDefaultTTSPrefersAssistiveTechnologySettings)
     // STT settings
     self.defaultSTTLanguage = UserDefaults.standard.string(forKey: Self.userDefaultsKeyDefaultSTTLanguage) ?? ""
+    self.sttAllowAppleServerFallback = UserDefaults.standard.bool(
+      forKey: Self.userDefaultsKeySTTAllowAppleServerFallback)
 
     #if !LITE
       // LLM settings
@@ -167,13 +177,13 @@ class SettingsManager: ObservableObject {
   }
 
   /// Validates that a language ID is supported by the STT service.
-  func validateSTTLanguage(_ langID: String) throws {
+  func validateSTTLanguage(_ langID: String, allowAppleServerFallback: Bool) async throws {
     guard !langID.isEmpty else {
       // empty will fallback to system default
       return
     }
 
-    let availableLanguages = STTService.getLanguages()
+    let availableLanguages = await STTService.getLanguages(allowAppleServerFallback: allowAppleServerFallback)
 
     guard availableLanguages.contains(langID) else {
       throw SettingsError.invalidLanguage("Language '\(langID)' not found")
@@ -204,6 +214,7 @@ class SettingsManager: ObservableObject {
     let defaultTTSPause: Float?
     let defaultTTSPrefersAssistiveTechnologySettings: Bool?
     let defaultSTTLanguage: String?
+    let sttAllowAppleServerFallback: Bool?
     #if !LITE
       let defaultLLMModel: String?
       let defaultLLMTemperature: Float?
@@ -222,6 +233,7 @@ class SettingsManager: ObservableObject {
         defaultTTSPause: defaultTTSPause,
         defaultTTSPrefersAssistiveTechnologySettings: defaultTTSPrefersAssistiveTechnologySettings,
         defaultSTTLanguage: defaultSTTLanguage,
+        sttAllowAppleServerFallback: sttAllowAppleServerFallback,
         defaultLLMModel: defaultLLMModel,
         defaultLLMTemperature: defaultLLMTemperature,
         defaultLLMMaxTokens: defaultLLMMaxTokens,
@@ -235,18 +247,20 @@ class SettingsManager: ObservableObject {
         defaultTTSPitch: defaultTTSPitch,
         defaultTTSPause: defaultTTSPause,
         defaultTTSPrefersAssistiveTechnologySettings: defaultTTSPrefersAssistiveTechnologySettings,
-        defaultSTTLanguage: defaultSTTLanguage
+        defaultSTTLanguage: defaultSTTLanguage,
+        sttAllowAppleServerFallback: sttAllowAppleServerFallback
       )
     #endif
   }
 
   /// Updates settings from HTTP API request.
-  func updateFromSettings(_ settings: Settings) throws {
+  func updateFromSettings(_ settings: Settings) async throws {
     let newTTSVoice = settings.defaultTTSVoice ?? self.defaultTTSVoice
     let newSTTLang = settings.defaultSTTLanguage ?? self.defaultSTTLanguage
+    let newSTTAllowAppleServerFallback = settings.sttAllowAppleServerFallback ?? self.sttAllowAppleServerFallback
 
     try validateTTSVoice(newTTSVoice)
-    try validateSTTLanguage(newSTTLang)
+    try await validateSTTLanguage(newSTTLang, allowAppleServerFallback: newSTTAllowAppleServerFallback)
 
     if let timeout = settings.defaultTTSSynthesisTimeout { self.defaultTTSSynthesisTimeout = timeout }
     if let voice = settings.defaultTTSVoice { self.defaultTTSVoice = voice }
@@ -258,6 +272,9 @@ class SettingsManager: ObservableObject {
     }
 
     if let lang = settings.defaultSTTLanguage { self.defaultSTTLanguage = lang }
+    if let allowAppleServerFallback = settings.sttAllowAppleServerFallback {
+      self.sttAllowAppleServerFallback = allowAppleServerFallback
+    }
     #if !LITE
       if let model = settings.defaultLLMModel { self.defaultLLMModel = model }
       if let temperature = settings.defaultLLMTemperature { self.defaultLLMTemperature = temperature }

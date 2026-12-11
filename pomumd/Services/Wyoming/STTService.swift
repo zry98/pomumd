@@ -11,16 +11,40 @@ class STTService {
     .replacingOccurrences(of: " ", with: "-")
 
   private let metricsCollector: MetricsCollector
+  private let settingsManager: SettingsManager
 
-  init(metricsCollector: MetricsCollector) {
+  init(metricsCollector: MetricsCollector, settingsManager: SettingsManager) {
     self.metricsCollector = metricsCollector
+    self.settingsManager = settingsManager
   }
 
-  /// Returns all supported language identifiers for speech recognition.
+  /// Returns the language identifiers this server can transcribe.
   ///
+  /// Without server fallback, only languages recognized on-device are returned: SpeechTranscriber
+  /// languages (iOS/iPadOS/macOS 26.0+) and SFSpeechRecognizer languages with an on-device model.
+  /// With server fallback, all SFSpeechRecognizer languages are returned, some of which are recognized
+  /// on Apple's servers.
+  ///
+  /// Runs off the main actor, as checking on-device support makes one XPC call per language.
+  ///
+  /// - Parameter allowAppleServerFallback: Whether to include languages recognized on Apple's servers
   /// - Returns: Array of BCP 47 language codes (e.g., "en-US", "zh-CN")
-  static func getLanguages() -> [String] {
-    return SFSpeechRecognizer.supportedLocales().map { $0.identifier }
+  @concurrent
+  nonisolated static func getLanguages(allowAppleServerFallback: Bool) async -> [String] {
+    var languages = Set<String>()
+
+    if #available(iOS 26.0, macOS 26.0, *) {
+      for locale in await SpeechTranscriber.supportedLocales {
+        languages.insert(locale.identifier(.bcp47))
+      }
+    }
+
+    for locale in SFSpeechRecognizer.supportedLocales()
+    where allowAppleServerFallback || SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition == true {
+      languages.insert(locale.identifier(.bcp47))
+    }
+
+    return languages.sorted()
   }
 
   /// Resolves the language to use for transcription.
@@ -40,8 +64,8 @@ class STTService {
     return nil
   }
 
-  func getServiceInfo() -> [ASRProgram] {
-    let languages = Self.getLanguages()
+  func getServiceInfo() async -> [ASRProgram] {
+    let languages = await Self.getLanguages(allowAppleServerFallback: settingsManager.sttAllowAppleServerFallback)
 
     guard !languages.isEmpty else {
       return []
@@ -69,9 +93,10 @@ class STTService {
     return [asrProgram]
   }
 
-  /// Transcribes audio data to text using on-device speech recognition.
+  /// Transcribes audio data to text using on-device speech recognition, or Apple's servers if
+  /// server fallback is enabled and the language has no on-device model.
   ///
-  /// Automatically selects the best available API based on platform version.
+  /// Automatically selects the best available API based on platform version and language support.
   ///
   /// - Parameters:
   ///   - audioData: Raw PCM audio samples (Int16 format)
@@ -94,20 +119,23 @@ class STTService {
     sttLogger.info("Transcribing audio: \(audioBytes) bytes, \(sampleRate) Hz, \(channels) channels")
 
     let languageToUse = resolveLanguage(language)
+    let requestedLocale = languageToUse.map { Locale(identifier: $0) } ?? Locale.current
 
-    // use different API based on platform version
-    // iOS/iPadOS/macOS 26.0+: SpeechAnalyzer
+    // use different API based on platform version and language support
+    // iOS/iPadOS/macOS 26.0+: SpeechAnalyzer, if SpeechTranscriber supports the language
     // Fallback: legacy SFSpeechRecognizer
     let result: String
-    if #available(iOS 26.0, macOS 26.0, *) {
+    if #available(iOS 26.0, macOS 26.0, *),
+      let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requestedLocale)
+    {
       sttLogger.debug("Using SpeechAnalyzer API")
       result = try await transcribeWithSpeechAnalyzer(
-        audioData: audioData, sampleRate: sampleRate, channels: channels, language: languageToUse,
+        audioData: audioData, sampleRate: sampleRate, channels: channels, locale: locale,
         onPartialResult: onPartialResult)
     } else {
       sttLogger.debug("Using legacy SFSpeechRecognizer API")
       result = try await transcribeWithSFSpeechRecognizer(
-        audioData: audioData, sampleRate: sampleRate, channels: channels, language: languageToUse,
+        audioData: audioData, sampleRate: sampleRate, channels: channels, locale: requestedLocale,
         onPartialResult: onPartialResult)
     }
 
@@ -128,14 +156,9 @@ class STTService {
     audioData: Data,
     sampleRate: UInt32,
     channels: UInt32,
-    language: String?,
+    locale: Locale,
     onPartialResult: ((String) -> Void)?
   ) async throws -> String {
-    let requestedLocale = language != nil ? Locale(identifier: language!) : Locale.current
-    guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requestedLocale) else {
-      sttLogger.error("Language not supported: \(requestedLocale.identifier)")
-      throw STTError.unsupportedLanguage
-    }
     sttLogger.info("Using language: \(locale.identifier)")
 
     let transcriber = SpeechTranscriber(locale: locale, preset: .transcription)
@@ -212,20 +235,16 @@ class STTService {
   }
 
   /// Transcribes audio using the legacy SFSpeechRecognizer API (iOS 16+).
+  ///
+  /// Recognizes on-device when the language has an on-device model. Otherwise sends the audio to
+  /// Apple's servers if server fallback is enabled, or fails.
   private func transcribeWithSFSpeechRecognizer(
     audioData: Data,
     sampleRate: UInt32,
     channels: UInt32,
-    language: String?,
+    locale: Locale,
     onPartialResult: ((String) -> Void)?
   ) async throws -> String {
-    let locale: Locale
-    if let lang = language {
-      locale = Locale(identifier: lang)
-    } else {
-      locale = Locale.current
-    }
-
     guard let recognizer = SFSpeechRecognizer(locale: locale) else {
       sttLogger.error("Speech recognizer not available for locale: \(locale.identifier)")
       throw STTError.recognizerUnavailable
@@ -234,6 +253,15 @@ class STTService {
     guard recognizer.isAvailable else {
       sttLogger.error("Speech recognizer not available")
       throw STTError.recognizerUnavailable
+    }
+
+    let onDevice = recognizer.supportsOnDeviceRecognition
+    if !onDevice {
+      guard settingsManager.sttAllowAppleServerFallback else {
+        sttLogger.error("No on-device recognition for \(locale.identifier) and server fallback is disabled")
+        throw STTError.unsupportedLanguage
+      }
+      sttLogger.notice("No on-device recognition for \(locale.identifier), sending audio to Apple's servers")
     }
     sttLogger.info("Using language: \(locale.identifier)")
 
@@ -247,6 +275,7 @@ class STTService {
     sttLogger.debug("Created audio buffer: \(audioBuffer.frameLength) frames")
 
     let request = SFSpeechAudioBufferRecognitionRequest()
+    request.requiresOnDeviceRecognition = onDevice
     request.shouldReportPartialResults = true
     request.append(audioBuffer)
     request.endAudio()

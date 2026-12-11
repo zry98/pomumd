@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > This project is in very early development stage, expect many breaking changes and bugs.
 
-[Wyoming Protocol](https://github.com/OHF-Voice/wyoming) text-to-speech (TTS) and speech-to-text (STT) server using iOS AVFoundation and Speech frameworks, and OpenAI Conversation API-compatible LLM server, on-device processing only.
+[Wyoming Protocol](https://github.com/OHF-Voice/wyoming) text-to-speech (TTS) and speech-to-text (STT) server using iOS AVFoundation and Speech frameworks, and OpenAI Conversation API-compatible LLM server, on-device processing only (unless [STT server fallback](#server-fallback) is turned on).
 
 Runs on iOS/iPadOS 17.0+ and macOS 14.0+ devices (iOS/iPadOS 16.0+ and macOS 13.0+ for the lite version without LLM)
 
@@ -22,11 +22,19 @@ Runs on iOS/iPadOS 17.0+ and macOS 14.0+ devices (iOS/iPadOS 16.0+ and macOS 13.
 
 ## Speech-to-Text
 
-For iOS/iPadOS/macOS 26.0+: [SpeechTranscriber](https://developer.apple.com/documentation/speech/speechtranscriber) of Speech framework.
+For iOS/iPadOS/macOS 26.0+: [SpeechTranscriber](https://developer.apple.com/documentation/speech/speechtranscriber) of Speech framework, for the languages it supports. The model for a language is downloaded from Apple on first use, the audio stays on the device.
 
-For others: [SFSpeechRecognizer](https://developer.apple.com/documentation/speech/sfspeechrecognizer).
+For others, and for languages SpeechTranscriber does not support: [SFSpeechRecognizer](https://developer.apple.com/documentation/speech/sfspeechrecognizer), on-device only unless [server fallback](#server-fallback) is turned on.
 
-- Support over 60 languages available in [Dictation](https://www.apple.com/ios/feature-availability/#dictation) (depending on OS version).
+- Only languages that can be recognized on-device are offered by default. Which ones depends on the OS version and the speech models installed on the device; see the STT Languages view or `/api/wyoming/stt/languages`.
+
+### Server Fallback
+
+SFSpeechRecognizer supports over 60 languages available in [Dictation](https://www.apple.com/ios/feature-availability/#dictation), but for many of them the recognition runs on Apple's servers, not on the device.
+
+Server fallback is off by default. Turning on "Allow Apple server fallback" in the STT Languages view (or setting `sttAllowAppleServerFallback` to `true` via `POST /api/wyoming/settings`) offers those languages too, and **sends their audio to Apple's servers** for recognition. Languages with an on-device model are still recognized on-device.
+
+Apple's server-based recognition needs an Internet connection, and [Apple may limit](https://developer.apple.com/documentation/speech/sfspeechrecognizer) the number of requests per device and per app per day, and stops recognition after one minute of audio.
 
 ## LLM Chat
 
