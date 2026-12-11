@@ -266,7 +266,10 @@ class ConnectionHandler {
     metricsCollector: metricsCollector,
     settingsManager: settingsManager,
   )
-  private lazy var sttService: STTService = STTService(metricsCollector: metricsCollector)
+  private lazy var sttService: STTService = STTService(
+    metricsCollector: metricsCollector,
+    settingsManager: settingsManager,
+  )
 
   private var receiveBuffer = Data()
 
@@ -378,7 +381,7 @@ class ConnectionHandler {
 
   private func sendInfo() async {
     let ttsPrograms = ttsService.getServiceInfo()
-    let asrPrograms = sttService.getServiceInfo()
+    let asrPrograms = await sttService.getServiceInfo()
 
     let message = InfoEvent(asr: asrPrograms, tts: ttsPrograms).toMessage()
     sendMessage(message)
