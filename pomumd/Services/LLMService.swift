@@ -167,6 +167,8 @@ class LLMService: ObservableObject {
     }
 
     llmLogger.info("Unloading model: \(currentModel)")
+    // the model cache holds the loaded model too; without this its memory is never freed
+    modelCache.removeObject(forKey: currentModel as NSString)
     modelContainer = nil
     chatSession = nil
     currentModelName = nil
