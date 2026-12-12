@@ -10,6 +10,9 @@
 		403134802F3B8B3D00BEE73A /* MLXLLM in Frameworks */ = {isa = PBXBuildFile; productRef = 4031347F2F3B8B3D00BEE73A /* MLXLLM */; };
 		403134822F3B8B3D00BEE73A /* MLXLMCommon in Frameworks */ = {isa = PBXBuildFile; productRef = 403134812F3B8B3D00BEE73A /* MLXLMCommon */; };
 		403134842F3B8B3D00BEE73A /* MLXVLM in Frameworks */ = {isa = PBXBuildFile; productRef = 403134832F3B8B3D00BEE73A /* MLXVLM */; };
+		40E1A0062F40C00000A10001 /* HuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = 40E1A0032F40C00000A10001 /* HuggingFace */; };
+		40E1A0072F40C00000A10001 /* Tokenizers in Frameworks */ = {isa = PBXBuildFile; productRef = 40E1A0042F40C00000A10001 /* Tokenizers */; };
+		40E1A0082F40C00000A10001 /* MLXHuggingFace in Frameworks */ = {isa = PBXBuildFile; productRef = 40E1A0052F40C00000A10001 /* MLXHuggingFace */; };
 		403136BD2F3CCBAA00BEE73A /* Metrics in Frameworks */ = {isa = PBXBuildFile; productRef = 403136B02F3CCBAA00BEE73A /* Metrics */; };
 		403136BE2F3CCBAA00BEE73A /* Prometheus in Frameworks */ = {isa = PBXBuildFile; productRef = 403136B22F3CCBAA00BEE73A /* Prometheus */; };
 		403136BF2F3CCBAA00BEE73A /* Telegraph in Frameworks */ = {isa = PBXBuildFile; productRef = 403136AE2F3CCBAA00BEE73A /* Telegraph */; };
@@ -81,6 +84,9 @@
 				403134822F3B8B3D00BEE73A /* MLXLMCommon in Frameworks */,
 				403134802F3B8B3D00BEE73A /* MLXLLM in Frameworks */,
 				403134842F3B8B3D00BEE73A /* MLXVLM in Frameworks */,
+				40E1A0082F40C00000A10001 /* MLXHuggingFace in Frameworks */,
+				40E1A0062F40C00000A10001 /* HuggingFace in Frameworks */,
+				40E1A0072F40C00000A10001 /* Tokenizers in Frameworks */,
 				40B63E402F34365700E79A1C /* Metrics in Frameworks */,
 				40B63E432F34365C00E79A1C /* Prometheus in Frameworks */,
 				40B63E3D2F34364F00E79A1C /* Telegraph in Frameworks */,
@@ -161,6 +167,9 @@
 				4031347F2F3B8B3D00BEE73A /* MLXLLM */,
 				403134812F3B8B3D00BEE73A /* MLXLMCommon */,
 				403134832F3B8B3D00BEE73A /* MLXVLM */,
+				40E1A0052F40C00000A10001 /* MLXHuggingFace */,
+				40E1A0032F40C00000A10001 /* HuggingFace */,
+				40E1A0042F40C00000A10001 /* Tokenizers */,
 			);
 			productName = pomumd;
 			productReference = 403FEF392F3286A3002440FE /* pomumd.app */;
@@ -195,6 +204,8 @@
 				40B63E3E2F34365700E79A1C /* XCRemoteSwiftPackageReference "swift-metrics" */,
 				40B63E412F34365C00E79A1C /* XCRemoteSwiftPackageReference "swift-prometheus" */,
 				4031347E2F3B8B3D00BEE73A /* XCRemoteSwiftPackageReference "mlx-swift-lm" */,
+				40E1A0012F40C00000A10001 /* XCRemoteSwiftPackageReference "swift-huggingface" */,
+				40E1A0022F40C00000A10001 /* XCRemoteSwiftPackageReference "swift-transformers" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 403FEF3A2F3286A3002440FE /* Products */;
@@ -527,7 +538,7 @@
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.zry.pomumd;
+				PRODUCT_BUNDLE_IDENTIFIER = "io.zry.pomumd";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
@@ -587,7 +598,7 @@
 				"LD_RUNPATH_SEARCH_PATHS[sdk=macosx*]" = "@executable_path/../Frameworks";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = io.zry.pomumd;
+				PRODUCT_BUNDLE_IDENTIFIER = "io.zry.pomumd";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;
@@ -641,8 +652,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ml-explore/mlx-swift-lm.git";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.30.3;
+				kind = upToNextMinorVersion;
+				minimumVersion = 3.33.0;
 			};
 		};
 		403136AF2F3CCBAA00BEE73A /* XCRemoteSwiftPackageReference "Telegraph" */ = {
@@ -673,8 +684,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/ml-explore/mlx-swift-lm.git";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 2.30.3;
+				kind = upToNextMinorVersion;
+				minimumVersion = 3.33.0;
 			};
 		};
 		40B63E3B2F34364F00E79A1C /* XCRemoteSwiftPackageReference "Telegraph" */ = {
@@ -699,6 +710,22 @@
 			requirement = {
 				kind = upToNextMajorVersion;
 				minimumVersion = 2.2.0;
+			};
+		};
+		40E1A0012F40C00000A10001 /* XCRemoteSwiftPackageReference "swift-huggingface" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/huggingface/swift-huggingface";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.2;
+			};
+		};
+		40E1A0022F40C00000A10001 /* XCRemoteSwiftPackageReference "swift-transformers" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/huggingface/swift-transformers";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.4.0;
 			};
 		};
 /* End XCRemoteSwiftPackageReference section */
@@ -763,6 +790,21 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 40B63E412F34365C00E79A1C /* XCRemoteSwiftPackageReference "swift-prometheus" */;
 			productName = Prometheus;
+		};
+		40E1A0032F40C00000A10001 /* HuggingFace */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 40E1A0012F40C00000A10001 /* XCRemoteSwiftPackageReference "swift-huggingface" */;
+			productName = HuggingFace;
+		};
+		40E1A0042F40C00000A10001 /* Tokenizers */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 40E1A0022F40C00000A10001 /* XCRemoteSwiftPackageReference "swift-transformers" */;
+			productName = Tokenizers;
+		};
+		40E1A0052F40C00000A10001 /* MLXHuggingFace */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 4031347E2F3B8B3D00BEE73A /* XCRemoteSwiftPackageReference "mlx-swift-lm" */;
+			productName = MLXHuggingFace;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

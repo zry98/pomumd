@@ -1,7 +1,8 @@
 import Combine
 import Foundation
-@preconcurrency import Hub
+import HuggingFace
 import MLX
+import MLXHuggingFace
 import MLXLLM
 import MLXLMCommon
 import Tokenizers
@@ -21,6 +22,10 @@ class LLMService: ObservableObject {
   // MARK: - Private Properties
 
   private var modelContainer: ModelContainer?
+  /// The session of the last generation, with the prompt it processed. The next request forks it, so
+  /// the start of its prompt that matches (the system prompt, the tools, and the earlier messages of
+  /// the conversation) is reused instead of processed again.
+  private var chatSession: (container: ModelContainer, session: ChatSession)?
   private let modelCache = NSCache<NSString, ModelContainer>()
   private var cancellables = Set<AnyCancellable>()
   private var ongoingDownloads: [String: Task<ModelContainer, Error>] = [:]
@@ -43,8 +48,46 @@ class LLMService: ObservableObject {
 
   // MARK: - Public Methods
 
+  /// Registry presets, followed by every other model in the download folder.
   func getAvailableModelNames() -> [String] {
-    return Array(LLMRegistry.shared.models.map { $0.name })
+    let presets = LLMRegistry.shared.models.map { $0.name }
+    // the cache names model folders "models--<org>--<repo>"; Hugging Face repo IDs cannot contain
+    // "--", so each folder name maps back to exactly one ID
+    let folders =
+      HubClient.appDefault.cache.flatMap {
+        try? FileManager.default.contentsOfDirectory(atPath: $0.cacheDirectory.path)
+      } ?? []
+    let downloaded = folders
+      .filter { $0.hasPrefix("models--") }
+      .map { $0.dropFirst("models--".count).replacingOccurrences(of: "--", with: "/") }
+      .filter { !presets.contains($0) }
+      .sorted()
+    return presets + downloaded
+  }
+
+  /// Checks that a model can be run before downloading it, from its `config.json` alone.
+  ///
+  /// Registry presets are known to work. For any other model, `config.json` is fetched without the
+  /// cache, so the check does not leave a model folder behind that would count as a download.
+  func checkModelSupported(_ modelName: String) async throws {
+    guard !LLMRegistry.shared.models.contains(where: { $0.name == modelName }) else { return }
+    guard let repo = Repo.ID(rawValue: modelName) else {
+      throw LLMError.invalidInput("'\(modelName)' is not a valid Hugging Face model ID")
+    }
+
+    let configURL = try await HubClient(cache: nil).downloadContentsOfFile(
+      at: "config.json",
+      from: repo,
+      to: FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
+    )
+    defer { try? FileManager.default.removeItem(at: configURL) }
+    let configuration = try Data(contentsOf: configURL)
+
+    let json = (try? JSONSerialization.jsonObject(with: configuration)) as? [String: Any]
+    let modelType = json?["model_type"] as? String ?? ""
+    guard await LLMModelFactory.shared.typeRegistry.contains(modelType, configuration: configuration) else {
+      throw LLMError.invalidInput("Model type '\(modelType)' of '\(modelName)' is not supported")
+    }
   }
 
   func isModelDownloaded(_ modelName: String) -> Bool {
@@ -53,8 +96,10 @@ class LLMService: ObservableObject {
       return false
     }
 
-    let repo = Hub.Repo(id: configuration.name)
-    let localPath = HubApi.default.localRepoLocation(repo)
+    guard let repo = Repo.ID(rawValue: configuration.name), let cache = HubClient.appDefault.cache else {
+      return false
+    }
+    let localPath = cache.repoDirectory(repo: repo, kind: .model)
 
     return FileManager.default.fileExists(atPath: localPath.path)
   }
@@ -65,8 +110,11 @@ class LLMService: ObservableObject {
       throw LLMError.modelNotFound(modelName)
     }
 
-    let repo = Hub.Repo(id: configuration.name)
-    let localPath = HubApi.default.localRepoLocation(repo)
+    guard let repo = Repo.ID(rawValue: configuration.name), let cache = HubClient.appDefault.cache else {
+      llmLogger.error("Cannot delete '\(modelName)': invalid repository ID")
+      throw LLMError.modelNotFound(modelName)
+    }
+    let localPath = cache.repoDirectory(repo: repo, kind: .model)
 
     guard FileManager.default.fileExists(atPath: localPath.path) else {
       llmLogger.notice("Model '\(modelName)' is not downloaded, nothing to delete")
@@ -80,6 +128,7 @@ class LLMService: ObservableObject {
     // remove from current
     if currentModelName == modelName {
       modelContainer = nil
+      chatSession = nil
       currentModelName = nil
       isModelLoaded = false
     }
@@ -118,7 +167,10 @@ class LLMService: ObservableObject {
     }
 
     llmLogger.info("Unloading model: \(currentModel)")
+    // the model cache holds the loaded model too; without this its memory is never freed
+    modelCache.removeObject(forKey: currentModel as NSString)
     modelContainer = nil
+    chatSession = nil
     currentModelName = nil
     isModelLoaded = false
     llmLogger.notice("Model '\(currentModel)' unloaded successfully")
@@ -131,6 +183,11 @@ class LLMService: ObservableObject {
       isModelLoaded: isModelLoaded,
       availableModels: LLMRegistry.shared.models.map { $0.name }
     )
+  }
+
+  /// Whether the model is being downloaded or loaded right now.
+  func isModelDownloading(_ modelName: String) -> Bool {
+    ongoingDownloads[modelName] != nil
   }
 
   func cancelDownload(_ modelName: String) {
@@ -146,7 +203,13 @@ class LLMService: ObservableObject {
     downloadProgress = 0.0
   }
 
-  func loadModel(_ modelName: String) async throws -> ModelContainer {
+  /// Loads a model into memory.
+  ///
+  /// - Parameters:
+  ///   - modelName: Model ID
+  ///   - allowDownload: Whether to download the model files if they are not in the local cache.
+  ///     When `false`, loading a model that is not downloaded throws `LLMError.modelNotDownloaded`.
+  func loadModel(_ modelName: String, allowDownload: Bool = false) async throws -> ModelContainer {
     llmLogger.info("Loading model: \(modelName)")
 
     if let cached = modelCache.object(forKey: modelName as NSString) {
@@ -178,6 +241,12 @@ class LLMService: ObservableObject {
     llmLogger.info("Model configuration loaded for '\(modelName)': \(configuration.name)")
 
     let downloadTask = Task<ModelContainer, Error> {
+      // keeps macOS from throttling the app (App Nap) while downloading or loading the model, as it
+      // does when the app window is not in front
+      let activity = ProcessInfo.processInfo.beginActivity(
+        options: .userInitiated, reason: "Downloading or loading a model")
+      defer { ProcessInfo.processInfo.endActivity(activity) }
+
       await MainActor.run {
         self.isDownloading = true
         self.downloadProgress = 0.0
@@ -188,15 +257,18 @@ class LLMService: ObservableObject {
 
       do {
         let container = try await LLMModelFactory.shared.loadContainer(
-          hub: .default, configuration: configuration
-        ) { progress in
-          Task { @MainActor in
-            self.downloadProgress = progress.fractionCompleted
-            if progress.fractionCompleted > 0 && progress.fractionCompleted < 1.0 {
-              llmLogger.debug("Model '\(modelName)' download progress: \(Int(progress.fractionCompleted * 100))%")
+          from: HubDownloader(client: .appDefault, localFilesOnly: !allowDownload),
+          using: #huggingFaceTokenizerLoader(),
+          configuration: configuration,
+          progress: .download { progress in
+            Task { @MainActor in
+              self.downloadProgress = progress.fractionCompleted
+              if progress.fractionCompleted > 0 && progress.fractionCompleted < 1.0 {
+                llmLogger.debug("Model '\(modelName)' download progress: \(Int(progress.fractionCompleted * 100))%")
+              }
             }
           }
-        }
+        )
 
         await MainActor.run {
           self.modelCache.setObject(container, forKey: modelName as NSString)
@@ -210,6 +282,10 @@ class LLMService: ObservableObject {
 
         return container
       } catch {
+        var error = error
+        if let hubError = error as? HubCacheError, case .cachedPathResolutionFailed = hubError {
+          error = LLMError.modelNotDownloaded(modelName)
+        }
         await MainActor.run {
           self.isDownloading = false
           self.errorMessage = error.localizedDescription
@@ -236,6 +312,7 @@ class LLMService: ObservableObject {
     temperature: Float? = nil,
     maxTokens: Int? = nil,
     topP: Float? = nil,
+    topK: Int? = nil,
     repetitionPenalty: Float? = nil,
     additionalContext: [String: any Sendable]? = nil,
     tools: [[String: any Sendable]]? = nil
@@ -246,34 +323,45 @@ class LLMService: ObservableObject {
     }
     llmLogger.info("Starting synchronous generation with \(messages.count) messages")
 
-    let chat = messages.map { message in
-      let role: Chat.Message.Role =
-        switch message.role {
-        case "assistant":
-          .assistant
-        case "user":
-          .user
-        case "system":
-          .system
-        case "tool":
-          .tool
-        default:
-          .user
+    let chat = messages.map { message -> Chat.Message in
+      let content = message.content ?? ""
+      switch message.role {
+      case "assistant":
+        // keep the tool calls the model made, so the chat template shows them before their results
+        let toolCalls = message.toolCalls?.map { toolCall in
+          MLXLMCommon.ToolCall(
+            function: MLXLMCommon.ToolCall.Function(
+              name: toolCall.function.name,
+              arguments: (try? JSONDecoder().decode(
+                [String: MLXLMCommon.JSONValue].self, from: Data(toolCall.function.arguments.utf8))) ?? [:]
+            ),
+            id: toolCall.id
+          )
         }
-      return Chat.Message(role: role, content: message.content ?? "")
+        return .assistant(content, toolCalls: toolCalls)
+      case "user":
+        return .user(content)
+      case "system":
+        return .system(content)
+      case "tool":
+        return .tool(content, id: message.toolCallId)
+      default:
+        return .user(content)
+      }
     }
 
     let toolSpecs: [ToolSpec]? = tools
-    let userInput = UserInput(chat: chat, tools: toolSpecs, additionalContext: additionalContext)
     let parameters = GenerateParameters(
-      maxTokens: maxTokens,
+      // fallbacks for requests that do not set them; sampling is only configured per request
+      maxTokens: maxTokens ?? 512,
       temperature: temperature ?? 0.7,
       topP: topP ?? 1.0,
+      topK: topK ?? 0,  // 0 disables top-k sampling
       repetitionPenalty: repetitionPenalty
     )
 
     llmLogger.debug(
-      "Generation parameters - temp: \(parameters.temperature), maxTokens: \(parameters.maxTokens ?? -1), topP: \(parameters.topP)"
+      "Generation parameters - temp: \(parameters.temperature), maxTokens: \(parameters.maxTokens ?? -1), topP: \(parameters.topP), topK: \(parameters.topK)"
     )
     if let context = additionalContext, !context.isEmpty {
       llmLogger.debug("Additional context: \(context)")
@@ -283,14 +371,19 @@ class LLMService: ObservableObject {
       let startTime = Date()
       var firstTokenTime: Date?
 
-      let stream = try await container.perform { (context: ModelContext) in
-        let lmInput = try await context.processor.prepare(input: userInput)
-        return try MLXLMCommon.generate(
-          input: lmInput, parameters: parameters, context: context)
-      }
+      // the conversation before the last message is the history; the session keeps the part of the
+      // previous session's cache that the prompt starts with, and processes the rest
+      let baseSession =
+        chatSession.flatMap { $0.container === container ? $0.session : nil } ?? ChatSession(container)
+      let session = await baseSession.fork(history: Array(chat.dropLast()))
+      session.generateParameters = parameters
+      session.tools = toolSpecs
+      session.additionalContext = additionalContext
+      let stream = session.streamDetails(to: Array(chat.suffix(1)))
 
       var response = ""
       var toolCalls: [ToolCallInfo] = []
+      var completionInfo: GenerateCompletionInfo?
       for try await generation in stream {
         switch generation {
         case .chunk(let chunk):
@@ -306,14 +399,28 @@ class LLMService: ObservableObject {
           llmLogger.info("toolCall: \(tc)")
           let info = self.convertToolCall(tc)
           toolCalls.append(info)
-        case .info:
+        case .reasoning(let reasoning):
+          llmLogger.debug("reasoning: \(reasoning)")
+        case .rejectedToolCall(let rejected):
+          llmLogger.notice("rejectedToolCall: \(String(describing: rejected))")
+        case .info(let info):
+          completionInfo = info
+        case .steering:
           break
         }
       }
 
+      chatSession = (container, session)
+
       let duration = Date().timeIntervalSince(startTime)
-      let responseTokens = response.split(separator: " ").count
-      let tokensPerSecond = duration > 0 ? Double(responseTokens) / duration : 0
+      // token counts and timings as measured by mlx-swift-lm
+      let promptTokens = completionInfo?.promptTokenCount ?? 0
+      let promptTime = completionInfo?.promptTime ?? 0
+      let promptTokensPerSecond = promptTime > 0 ? Double(promptTokens) / promptTime : 0
+      let generatedTokens = completionInfo?.generationTokenCount ?? 0
+      let generateTime = completionInfo?.generateTime ?? 0
+      let tokensPerSecond = generateTime > 0 ? Double(generatedTokens) / generateTime : 0
+      func format(_ value: Double) -> String { String(format: "%.2f", value) }
 
       metricsCollector.recordLLMTokensPerSecond(tokensPerSecond)
       if !toolCalls.isEmpty {
@@ -322,7 +429,10 @@ class LLMService: ObservableObject {
 
       llmLogger.info("Generation completed successfully")
       llmLogger.info(
-        "Statistics: duration=\(String(format: "%.2f", duration))s, tokens=\(responseTokens), tokens/sec=\(String(format: "%.2f", tokensPerSecond)), response_length=\(response.count) chars"
+        "Statistics: duration=\(format(duration))s, "
+          + "prompt=\(promptTokens) tokens in \(format(promptTime))s (\(format(promptTokensPerSecond)) tokens/sec), "
+          + "generated=\(generatedTokens) tokens in \(format(generateTime))s (\(format(tokensPerSecond)) tokens/sec), "
+          + "stop=\(completionInfo.map { String(describing: $0.stopReason) } ?? "unknown"), response_length=\(response.count) chars"
       )
       if !toolCalls.isEmpty {
         llmLogger.info("Tool calls generated: \(toolCalls.count)")
@@ -363,6 +473,7 @@ class LLMService: ObservableObject {
 
 enum LLMError: LocalizedError {
   case modelNotFound(String)
+  case modelNotDownloaded(String)
   case modelNotLoaded
   case generationFailed(String)
   case invalidInput(String)
@@ -371,6 +482,8 @@ enum LLMError: LocalizedError {
     switch self {
     case .modelNotFound(let name):
       return "Model not found: \(name)"
+    case .modelNotDownloaded(let name):
+      return "Model not downloaded: \(name)"
     case .modelNotLoaded:
       return "No model is currently loaded"
     case .generationFailed(let reason):
@@ -381,19 +494,52 @@ enum LLMError: LocalizedError {
   }
 }
 
+// MARK: - Downloader
+
+/// Downloads models from the Hugging Face Hub, or only resolves them from the local cache.
+///
+/// The HubClient adapter from mlx-swift-lm's "Implementing Protocols" guide, plus `localFilesOnly`,
+/// which the `#hubDownloader` macro does not expose. With `localFilesOnly`, a model that is not in
+/// the cache throws `HubCacheError.cachedPathResolutionFailed` instead of being downloaded.
+struct HubDownloader: MLXLMCommon.Downloader {
+  let client: HubClient
+  let localFilesOnly: Bool
+
+  func download(
+    id: String,
+    revision: String?,
+    matching patterns: [String],
+    useLatest: Bool,
+    progressHandler: @Sendable @escaping (Progress) -> Void
+  ) async throws -> URL {
+    guard let repoID = Repo.ID(rawValue: id) else {
+      throw HuggingFaceDownloaderError.invalidRepositoryID(id)
+    }
+    return try await client.downloadSnapshot(
+      of: repoID,
+      revision: revision ?? "main",
+      matching: patterns,
+      localFilesOnly: localFilesOnly,
+      progressHandler: { @MainActor progress in
+        progressHandler(progress)
+      }
+    )
+  }
+}
+
 // MARK: - Extensions
 
-/// Extension providing a default HubApi instance for downloading model files.
-extension HubApi {
-  /// Default HubApi instance configured to download models to the user's Downloads directory
-  /// under a 'huggingface' subdirectory.
+/// Extension providing the HubClient instance used for downloading model files.
+extension HubClient {
+  /// HubClient instance configured to download models to the user's Downloads directory (macOS)
+  /// or the Caches directory (iOS), under a 'huggingface' subdirectory.
   #if os(macOS)
-    static let `default` = HubApi(
-      downloadBase: URL.downloadsDirectory.appending(path: "huggingface")
+    static let appDefault = HubClient(
+      cache: HubCache(cacheDirectory: URL.downloadsDirectory.appending(path: "huggingface"))
     )
   #else
-    static let `default` = HubApi(
-      downloadBase: URL.cachesDirectory.appending(path: "huggingface")
+    static let appDefault = HubClient(
+      cache: HubCache(cacheDirectory: URL.cachesDirectory.appending(path: "huggingface"))
     )
   #endif
 }

@@ -22,9 +22,6 @@ class SettingsManager: ObservableObject {
   static let userDefaultsKeySTTAllowAppleServerFallback = "sttAllowAppleServerFallback"
   #if !LITE
     static let userDefaultsKeyDefaultLLMModel = "defaultLLMModel"
-    static let userDefaultsKeyDefaultLLMTemperature = "defaultLLMTemperature"
-    static let userDefaultsKeyDefaultLLMMaxTokens = "defaultLLMMaxTokens"
-    static let userDefaultsKeyDefaultLLMTopP = "defaultLLMTopP"
     static let userDefaultsKeyDefaultLLMAdditionalContext = "defaultLLMAdditionalContext"
   #endif
 
@@ -88,24 +85,6 @@ class SettingsManager: ObservableObject {
       }
     }
 
-    @Published var defaultLLMTemperature: Float {
-      didSet {
-        UserDefaults.standard.set(defaultLLMTemperature, forKey: Self.userDefaultsKeyDefaultLLMTemperature)
-      }
-    }
-
-    @Published var defaultLLMMaxTokens: Int {
-      didSet {
-        UserDefaults.standard.set(defaultLLMMaxTokens, forKey: Self.userDefaultsKeyDefaultLLMMaxTokens)
-      }
-    }
-
-    @Published var defaultLLMTopP: Float {
-      didSet {
-        UserDefaults.standard.set(defaultLLMTopP, forKey: Self.userDefaultsKeyDefaultLLMTopP)
-      }
-    }
-
     @Published var defaultLLMAdditionalContext: [LLMAdditionalContextItem] {
       didSet {
         if let encoded = try? JSONEncoder().encode(defaultLLMAdditionalContext) {
@@ -135,13 +114,7 @@ class SettingsManager: ObservableObject {
 
     #if !LITE
       // LLM settings
-      let llmTemperature = UserDefaults.standard.float(forKey: Self.userDefaultsKeyDefaultLLMTemperature)
-      let llmMaxTokens = UserDefaults.standard.integer(forKey: Self.userDefaultsKeyDefaultLLMMaxTokens)
-      let llmTopP = UserDefaults.standard.float(forKey: Self.userDefaultsKeyDefaultLLMTopP)
       self.defaultLLMModel = UserDefaults.standard.string(forKey: Self.userDefaultsKeyDefaultLLMModel) ?? "mlx-community/Qwen3-8B-4bit"
-      self.defaultLLMTemperature = llmTemperature == 0.0 ? 0.7 : llmTemperature
-      self.defaultLLMMaxTokens = llmMaxTokens == 0 ? 512 : llmMaxTokens
-      self.defaultLLMTopP = llmTopP == 0.0 ? 1.0 : llmTopP
       if let data = UserDefaults.standard.data(forKey: Self.userDefaultsKeyDefaultLLMAdditionalContext),
         let decoded = try? JSONDecoder().decode([LLMAdditionalContextItem].self, from: data)
       {
@@ -217,9 +190,6 @@ class SettingsManager: ObservableObject {
     let sttAllowAppleServerFallback: Bool?
     #if !LITE
       let defaultLLMModel: String?
-      let defaultLLMTemperature: Float?
-      let defaultLLMMaxTokens: Int?
-      let defaultLLMTopP: Float?
     #endif
   }
 
@@ -234,10 +204,7 @@ class SettingsManager: ObservableObject {
         defaultTTSPrefersAssistiveTechnologySettings: defaultTTSPrefersAssistiveTechnologySettings,
         defaultSTTLanguage: defaultSTTLanguage,
         sttAllowAppleServerFallback: sttAllowAppleServerFallback,
-        defaultLLMModel: defaultLLMModel,
-        defaultLLMTemperature: defaultLLMTemperature,
-        defaultLLMMaxTokens: defaultLLMMaxTokens,
-        defaultLLMTopP: defaultLLMTopP
+        defaultLLMModel: defaultLLMModel
       )
     #else
       return Settings(
@@ -277,9 +244,6 @@ class SettingsManager: ObservableObject {
     }
     #if !LITE
       if let model = settings.defaultLLMModel { self.defaultLLMModel = model }
-      if let temperature = settings.defaultLLMTemperature { self.defaultLLMTemperature = temperature }
-      if let maxTokens = settings.defaultLLMMaxTokens { self.defaultLLMMaxTokens = maxTokens }
-      if let topP = settings.defaultLLMTopP { self.defaultLLMTopP = topP }
     #endif
   }
 }
