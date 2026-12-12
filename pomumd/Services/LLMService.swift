@@ -22,6 +22,10 @@ class LLMService: ObservableObject {
   // MARK: - Private Properties
 
   private var modelContainer: ModelContainer?
+  /// The session of the last generation, with the prompt it processed. The next request forks it, so
+  /// the start of its prompt that matches (the system prompt, the tools, and the earlier messages of
+  /// the conversation) is reused instead of processed again.
+  private var chatSession: (container: ModelContainer, session: ChatSession)?
   private let modelCache = NSCache<NSString, ModelContainer>()
   private var cancellables = Set<AnyCancellable>()
   private var ongoingDownloads: [String: Task<ModelContainer, Error>] = [:]
@@ -124,6 +128,7 @@ class LLMService: ObservableObject {
     // remove from current
     if currentModelName == modelName {
       modelContainer = nil
+      chatSession = nil
       currentModelName = nil
       isModelLoaded = false
     }
@@ -163,6 +168,7 @@ class LLMService: ObservableObject {
 
     llmLogger.info("Unloading model: \(currentModel)")
     modelContainer = nil
+    chatSession = nil
     currentModelName = nil
     isModelLoaded = false
     llmLogger.notice("Model '\(currentModel)' unloaded successfully")
@@ -343,7 +349,6 @@ class LLMService: ObservableObject {
     }
 
     let toolSpecs: [ToolSpec]? = tools
-    let userInput = UserInput(chat: chat, tools: toolSpecs, additionalContext: additionalContext)
     let parameters = GenerateParameters(
       // fallbacks for requests that do not set them; sampling is only configured per request
       maxTokens: maxTokens ?? 512,
@@ -364,12 +369,20 @@ class LLMService: ObservableObject {
       let startTime = Date()
       var firstTokenTime: Date?
 
-      let lmInput = try await container.prepare(input: userInput)
-      let stream = try await container.generate(input: lmInput, parameters: parameters)
+      // the conversation before the last message is the history; the session keeps the part of the
+      // previous session's cache that the prompt starts with, and processes the rest
+      let baseSession =
+        chatSession.flatMap { $0.container === container ? $0.session : nil } ?? ChatSession(container)
+      let session = await baseSession.fork(history: Array(chat.dropLast()))
+      session.generateParameters = parameters
+      session.tools = toolSpecs
+      session.additionalContext = additionalContext
+      let stream = session.streamDetails(to: Array(chat.suffix(1)))
 
       var response = ""
       var toolCalls: [ToolCallInfo] = []
-      for await generation in stream {
+      var completionInfo: GenerateCompletionInfo?
+      for try await generation in stream {
         switch generation {
         case .chunk(let chunk):
           if firstTokenTime == nil {
@@ -388,14 +401,24 @@ class LLMService: ObservableObject {
           llmLogger.debug("reasoning: \(reasoning)")
         case .rejectedToolCall(let rejected):
           llmLogger.notice("rejectedToolCall: \(String(describing: rejected))")
-        case .info, .steering:
+        case .info(let info):
+          completionInfo = info
+        case .steering:
           break
         }
       }
 
+      chatSession = (container, session)
+
       let duration = Date().timeIntervalSince(startTime)
-      let responseTokens = response.split(separator: " ").count
-      let tokensPerSecond = duration > 0 ? Double(responseTokens) / duration : 0
+      // token counts and timings as measured by mlx-swift-lm
+      let promptTokens = completionInfo?.promptTokenCount ?? 0
+      let promptTime = completionInfo?.promptTime ?? 0
+      let promptTokensPerSecond = promptTime > 0 ? Double(promptTokens) / promptTime : 0
+      let generatedTokens = completionInfo?.generationTokenCount ?? 0
+      let generateTime = completionInfo?.generateTime ?? 0
+      let tokensPerSecond = generateTime > 0 ? Double(generatedTokens) / generateTime : 0
+      func format(_ value: Double) -> String { String(format: "%.2f", value) }
 
       metricsCollector.recordLLMTokensPerSecond(tokensPerSecond)
       if !toolCalls.isEmpty {
@@ -404,7 +427,10 @@ class LLMService: ObservableObject {
 
       llmLogger.info("Generation completed successfully")
       llmLogger.info(
-        "Statistics: duration=\(String(format: "%.2f", duration))s, tokens=\(responseTokens), tokens/sec=\(String(format: "%.2f", tokensPerSecond)), response_length=\(response.count) chars"
+        "Statistics: duration=\(format(duration))s, "
+          + "prompt=\(promptTokens) tokens in \(format(promptTime))s (\(format(promptTokensPerSecond)) tokens/sec), "
+          + "generated=\(generatedTokens) tokens in \(format(generateTime))s (\(format(tokensPerSecond)) tokens/sec), "
+          + "stop=\(completionInfo.map { String(describing: $0.stopReason) } ?? "unknown"), response_length=\(response.count) chars"
       )
       if !toolCalls.isEmpty {
         llmLogger.info("Tool calls generated: \(toolCalls.count)")
